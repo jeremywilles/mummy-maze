@@ -30,6 +30,20 @@ export type GameState = {
   turn: number;
 };
 
+/**
+ * Discrete, animatable events emitted during a turn's resolution. Optional
+ * and purely additive — `step()` stays pure and fast for the solver; the
+ * renderer opts in by passing a sink array.
+ */
+export type GameEvent =
+  | { type: 'playerMoved'; from: Cell; to: Cell }
+  | { type: 'monsterMoved'; id: string; from: Cell; to: Cell }
+  | { type: 'monstersCollided'; ids: [string, string]; at: Cell }
+  | { type: 'keyTaken'; at: Cell }
+  | { type: 'trapped'; at: Cell }
+  | { type: 'caught' }
+  | { type: 'won' };
+
 export const DIRS: Dir[] = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
 
 export const DELTA: Record<Dir, { dx: number; dy: number }> = {

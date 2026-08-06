@@ -1,0 +1,89 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #14100c;
+  color: #eee5d6;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.4rem;
+  letter-spacing: 0.02em;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+select,
+button {
+  background: #2a2019;
+  color: #eee5d6;
+  border: 1px solid #4a3a2a;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+button:hover,
+select:hover {
+  background: #382c21;
+}
+
+canvas {
+  background: #241a13;
+  border: 2px solid #4a3a2a;
+  border-radius: 8px;
+  touch-action: none;
+  max-width: 90vw;
+  max-height: 70vh;
+}
+
+.status {
+  min-height: 1.4em;
+  font-size: 1rem;
+  text-align: center;
+}
+
+.status.won {
+  color: #6fcf6f;
+}
+
+.status.lost {
+  color: #d94f4f;
+}
+
+.hint {
+  font-size: 0.8rem;
+  color: #9a8b78;
+  text-align: center;
+  max-width: 480px;
+}
