@@ -1,4 +1,5 @@
 import { Cell, GameEvent, GameState } from '../core/types.js';
+import { playSound } from './audio.js';
 import { render, RenderOverrides } from './canvasRenderer.js';
 
 function cloneForDisplay(state: GameState): GameState {
@@ -56,11 +57,13 @@ export async function playEvents(
   for (const event of events) {
     switch (event.type) {
       case 'playerMoved':
+        playSound('step');
         await animateMove(ctx, working, cellSize, getDurationMs(), 'player', event.from, event.to);
         working.player = event.to;
         break;
 
       case 'monsterMoved':
+        playSound('monsterStep');
         await animateMove(ctx, working, cellSize, getDurationMs(), event.id, event.from, event.to);
         working.monsters = working.monsters.map((m) =>
           m.id === event.id ? { ...m, pos: event.to } : m,
@@ -68,6 +71,7 @@ export async function playEvents(
         break;
 
       case 'monstersCollided':
+        playSound('collide');
         working.monsters = working.monsters.map((m) =>
           (event.ids as string[]).includes(m.id) ? { ...m, alive: false } : m,
         );
@@ -76,16 +80,22 @@ export async function playEvents(
         break;
 
       case 'keyTaken':
+        playSound('key');
         working.hasKey = true;
         working.key = null;
         render(ctx, working, cellSize);
         break;
 
       case 'trapped':
+        playSound('trap');
+        break;
+
       case 'caught':
+        playSound('caught');
+        break;
+
       case 'won':
-        // Terminal flags — the caller renders the authoritative final
-        // GameState (with status set) right after playback finishes.
+        playSound('win');
         break;
     }
   }
