@@ -1,3 +1,4 @@
+import { generateCampaign } from '../generator/campaign.js';
 import { loadLevel, LevelDef } from '../core/levels.js';
 import { stepWithEvents } from '../core/step.js';
 import { Action, GameState } from '../core/types.js';
@@ -8,10 +9,14 @@ import { playEvents } from './animator.js';
 import { render } from './canvasRenderer.js';
 import { attachKeyboardInput, attachTouchInput, MetaAction } from './input.js';
 
-const LEVELS: LevelDef[] = [level001, level002, level003];
+const HAND_AUTHORED_LEVELS: LevelDef[] = [level001, level002, level003];
+const CAMPAIGN_LENGTH = 10;
+const CAMPAIGN_SEED = 1;
 const CELL_SIZE = 72;
 const NORMAL_STEP_MS = 150;
 const FAST_STEP_MS = 60;
+
+const LEVELS: LevelDef[] = [...HAND_AUTHORED_LEVELS];
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -20,6 +25,7 @@ app.innerHTML = `
     <label>Level
       <select id="level-select"></select>
     </label>
+    <span class="hint" id="gen-status">Generating campaign&hellip;</span>
     <label><input type="checkbox" id="fast-toggle" /> Fast</label>
     <button id="undo-btn">Undo (Z)</button>
     <button id="restart-btn">Restart (R)</button>
@@ -30,6 +36,7 @@ app.innerHTML = `
 `;
 
 const levelSelect = document.getElementById('level-select') as HTMLSelectElement;
+const genStatus = document.getElementById('gen-status') as HTMLSpanElement;
 const fastToggle = document.getElementById('fast-toggle') as HTMLInputElement;
 const undoBtn = document.getElementById('undo-btn') as HTMLButtonElement;
 const restartBtn = document.getElementById('restart-btn') as HTMLButtonElement;
@@ -37,12 +44,34 @@ const canvas = document.getElementById('board') as HTMLCanvasElement;
 const statusEl = document.getElementById('status') as HTMLDivElement;
 const ctx = canvas.getContext('2d')!;
 
-for (const def of LEVELS) {
+const handAuthoredGroup = document.createElement('optgroup');
+handAuthoredGroup.label = 'Hand-authored';
+levelSelect.appendChild(handAuthoredGroup);
+
+for (const def of HAND_AUTHORED_LEVELS) {
   const opt = document.createElement('option');
   opt.value = def.id;
   opt.textContent = `${def.name}${def.parMoves ? ` (par ${def.parMoves})` : ''}`;
-  levelSelect.appendChild(opt);
+  handAuthoredGroup.appendChild(opt);
 }
+
+// Generation is a synchronous CPU-bound BFS-per-attempt search (~1s for ten
+// levels); deferring it lets the hand-authored levels render and become
+// playable immediately instead of blocking first paint.
+setTimeout(() => {
+  const campaignGroup = document.createElement('optgroup');
+  campaignGroup.label = 'Campaign (generated, increasing difficulty)';
+  levelSelect.appendChild(campaignGroup);
+
+  for (const { level } of generateCampaign(CAMPAIGN_LENGTH, CAMPAIGN_SEED)) {
+    LEVELS.push(level);
+    const opt = document.createElement('option');
+    opt.value = level.id;
+    opt.textContent = `${level.name} (par ${level.parMoves})`;
+    campaignGroup.appendChild(opt);
+  }
+  genStatus.remove();
+}, 0);
 
 let levelDef: LevelDef = LEVELS[0]!;
 let initial: GameState = loadLevel(levelDef);
