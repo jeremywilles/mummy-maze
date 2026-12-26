@@ -31,7 +31,7 @@ export const CHAPTERS: readonly Chapter[] = [
     id: 'court',
     title: 'The Outer Court',
     lesson:
-      'You take one step, then the white mummy takes two. It always closes the gap sideways first, and it never plans around a wall.',
+      'You take one step, then the white mummy takes two. It always chases you sideways first, then up and down, and it never plans around a wall.',
     difficulty: [8, 24],
     names: [
       'First Steps', 'Loose Sand', 'The Short Wall', 'Cold Torch', 'Doorstep',

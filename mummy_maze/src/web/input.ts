@@ -1,100 +1,68 @@
-import { Action, Cell } from '../core/types.js';
+import { DIRS, sameCell, stepCell } from '../core/grid.js';
+import type { Action, Cell } from '../core/types.js';
 
-const KEY_MAP: Record<string, Action> = {
-  ArrowUp: 'UP',
+export type Command = Action | 'UNDO' | 'RESTART' | 'NEXT' | 'MAP';
+
+const KEYS: Record<string, Command> = {
+  arrowup: 'UP',
   w: 'UP',
-  W: 'UP',
-  ArrowDown: 'DOWN',
+  arrowdown: 'DOWN',
   s: 'DOWN',
-  S: 'DOWN',
-  ArrowLeft: 'LEFT',
+  arrowleft: 'LEFT',
   a: 'LEFT',
-  A: 'LEFT',
-  ArrowRight: 'RIGHT',
+  arrowright: 'RIGHT',
   d: 'RIGHT',
-  D: 'RIGHT',
   ' ': 'WAIT',
   '.': 'WAIT',
+  z: 'UNDO',
+  r: 'RESTART',
+  enter: 'NEXT',
+  escape: 'MAP',
 };
 
-export type MetaAction = 'UNDO' | 'RESTART';
-
-export function attachKeyboardInput(
-  onAction: (action: Action) => void,
-  onMeta: (action: MetaAction) => void,
-): () => void {
-  function handler(e: KeyboardEvent): void {
-    if (e.key === 'z' || e.key === 'Z') {
-      onMeta('UNDO');
-      e.preventDefault();
-      return;
-    }
-    if (e.key === 'r' || e.key === 'R') {
-      onMeta('RESTART');
-      e.preventDefault();
-      return;
-    }
-    const action = KEY_MAP[e.key];
-    if (action) {
-      onAction(action);
-      e.preventDefault();
-    }
-  }
-
+/** Returns a function that detaches the listener. */
+export function listenForKeys(onCommand: (command: Command) => void): () => void {
+  const handler = (e: KeyboardEvent) => {
+    const command = KEYS[e.key.toLowerCase()];
+    // Ctrl+Z is undo too, but leave the browser's other shortcuts alone.
+    if (!command || e.altKey || e.metaKey || (e.ctrlKey && command !== 'UNDO')) return;
+    // Space and Enter belong to whichever button has focus.
+    if ((e.key === ' ' || e.key === 'Enter') && e.target instanceof HTMLButtonElement) return;
+    e.preventDefault();
+    onCommand(command);
+  };
   window.addEventListener('keydown', handler);
   return () => window.removeEventListener('keydown', handler);
 }
 
-const SWIPE_THRESHOLD_PX = 24;
+const SWIPE_PX = 24;
 
-/** Swipe anywhere to move; tap the player to wait; tap an adjacent cell to move. */
-export function attachTouchInput(
+/** Swipe anywhere on the board, or tap a square next to the explorer. Tap the explorer to wait. */
+export function listenForTouch(
   canvas: HTMLCanvasElement,
-  cellSize: number,
-  getPlayerPos: () => Cell,
+  cellAt: (clientX: number, clientY: number) => Cell,
+  player: () => Cell,
   onAction: (action: Action) => void,
-): () => void {
-  let startX = 0;
-  let startY = 0;
-
-  function pointerDown(e: PointerEvent): void {
-    startX = e.clientX;
-    startY = e.clientY;
-  }
-
-  function pointerUp(e: PointerEvent): void {
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    if (Math.hypot(dx, dy) >= SWIPE_THRESHOLD_PX) {
+): void {
+  let start: { x: number; y: number } | null = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    start = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointercancel', () => (start = null));
+  canvas.addEventListener('pointerup', (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    start = null;
+    if (Math.hypot(dx, dy) >= SWIPE_PX) {
       onAction(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : dy > 0 ? 'DOWN' : 'UP');
       return;
     }
-
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    const cellX = Math.floor(((e.clientX - rect.left) * scaleX) / cellSize);
-    const cellY = Math.floor(((e.clientY - rect.top) * scaleY) / cellSize);
-    const player = getPlayerPos();
-
-    if (cellX === player.x && cellY === player.y) {
-      onAction('WAIT');
-      return;
-    }
-    const ddx = cellX - player.x;
-    const ddy = cellY - player.y;
-    if (Math.abs(ddx) + Math.abs(ddy) !== 1) return; // only adjacent taps move
-
-    if (ddx === 1) onAction('RIGHT');
-    else if (ddx === -1) onAction('LEFT');
-    else if (ddy === 1) onAction('DOWN');
-    else if (ddy === -1) onAction('UP');
-  }
-
-  canvas.addEventListener('pointerdown', pointerDown);
-  canvas.addEventListener('pointerup', pointerUp);
-  return () => {
-    canvas.removeEventListener('pointerdown', pointerDown);
-    canvas.removeEventListener('pointerup', pointerUp);
-  };
+    const tapped = cellAt(e.clientX, e.clientY);
+    const from = player();
+    if (sameCell(tapped, from)) onAction('WAIT');
+    const dir = DIRS.find((d) => sameCell(stepCell(from, d), tapped));
+    if (dir) onAction(dir);
+  });
 }

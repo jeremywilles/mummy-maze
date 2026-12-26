@@ -4,7 +4,7 @@
  * playback. Browsers require a user gesture before audio can start; every
  * call here originates from a keyboard/click handler, so that's satisfied.
  */
-export type SoundId = 'step' | 'monsterStep' | 'key' | 'collide' | 'trap' | 'caught' | 'win';
+export type SoundId = 'step' | 'monsterStep' | 'key' | 'explode' | 'trap' | 'caught' | 'win';
 
 let ctx: AudioContext | null = null;
 let muted = false;
@@ -36,12 +36,28 @@ function tone(
   osc.stop(start + duration + 0.02);
 }
 
-export function setMuted(value: boolean): void {
-  muted = value;
+/** Filtered noise that closes down as it fades: a dusty boom. */
+function boom(duration: number, peakGain: number): void {
+  const audioCtx = getCtx();
+  const start = audioCtx.currentTime;
+  const buffer = audioCtx.createBuffer(1, audioCtx.sampleRate * duration, audioCtx.sampleRate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+  const source = audioCtx.createBufferSource();
+  source.buffer = buffer;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(1800, start);
+  filter.frequency.exponentialRampToValueAtTime(90, start + duration);
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(peakGain, start);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  source.connect(filter).connect(gain).connect(audioCtx.destination);
+  source.start(start);
 }
 
-export function isMuted(): boolean {
-  return muted;
+export function setMuted(value: boolean): void {
+  muted = value;
 }
 
 export function playSound(id: SoundId): void {
@@ -57,8 +73,9 @@ export function playSound(id: SoundId): void {
       tone(660, 0.1, 'sine', 0.12);
       tone(880, 0.14, 'sine', 0.1, 0.07);
       break;
-    case 'collide':
-      tone(90, 0.16, 'square', 0.12);
+    case 'explode':
+      boom(0.6, 0.4);
+      tone(70, 0.35, 'sine', 0.3);
       break;
     case 'trap':
       tone(100, 0.28, 'sawtooth', 0.14);
