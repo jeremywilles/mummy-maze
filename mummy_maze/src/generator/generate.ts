@@ -1,244 +1,236 @@
-import { loadLevel, LevelDef } from '../core/levels.js';
-import { solve, SolveResult } from '../core/solver.js';
-import { canStep, inBounds, stepCell } from '../core/walls.js';
-import { Action, Cell, Dir, DIRS, GameState, MonsterKind } from '../core/types.js';
-import { carveMaze, openInteriorEdges } from './maze.js';
-import { mulberry32, randElement, randInt, Rng, shuffled } from './rng.js';
+import { DIRS, inBounds, OPPOSITE, sameCell, stepCell } from '../core/grid.js';
+import { type LevelDef, LevelValidationError, loadLevel } from '../core/levels.js';
+import { analyze, type Analysis, solve } from '../core/solver.js';
+import type { Action, Cell, Dir, GameState, MonsterKind } from '../core/types.js';
+import { hasWall, isGateEdge, setWall } from '../core/walls.js';
+import { carveMaze, interiorEdges, sealVault, type Walls } from './maze.js';
+import { mulberry32, randElement, randInt, type Rng } from './rng.js';
 
-export type Difficulty = 'easy' | 'medium' | 'hard';
-
-type Band = {
-  minMoves: [number, number];
-  monsterCount: number;
-  monsterKinds: MonsterKind[];
-  trapCount: number;
-  keyGate: boolean;
+/** What a level must contain, and how hard it must be. */
+export type LevelRequest = {
+  seed: number;
+  size: number;
+  monsters: readonly MonsterKind[];
+  traps: number;
+  /** Seal the exit in a vault that only the key opens. */
+  vault: boolean;
+  /** The shortest solution must make two monsters collide. */
+  collision: boolean;
+  /** Accept difficulty in [min, max). */
+  difficulty: readonly [min: number, max: number];
 };
 
-const ALL_KINDS: MonsterKind[] = ['whiteMummy', 'redMummy', 'whiteScorpion', 'redScorpion'];
+export type GeneratedLevel = { def: LevelDef; analysis: Analysis };
 
-const BANDS: Record<Difficulty, Band> = {
-  easy: { minMoves: [6, 12], monsterCount: 1, monsterKinds: ALL_KINDS, trapCount: 0, keyGate: false },
-  medium: {
-    minMoves: [12, 20],
-    monsterCount: 2,
-    monsterKinds: ALL_KINDS,
-    trapCount: 1,
-    keyGate: false,
-  },
-  hard: {
-    minMoves: [20, Infinity],
-    monsterCount: 3,
-    monsterKinds: ALL_KINDS,
-    trapCount: 1,
-    keyGate: true,
-  },
+type Blueprint = {
+  size: number;
+  walls: Walls;
+  exit: { cell: Cell; dir: Dir };
+  player: Cell;
+  monsters: { kind: MonsterKind; pos: Cell }[];
+  traps: Cell[];
+  key: Cell | null;
+  gate: { cell: Cell; dir: Dir } | null;
 };
 
-export type GeneratedLevel = { level: LevelDef; seed: number; minMoves: number };
+const MAX_STATES = 20_000;
+const DENSITY: readonly [number, number] = [0.16, 0.34];
+const CLIMB_STEPS = 260;
 
-function sameCell(a: Cell, b: Cell): boolean {
-  return a.x === b.x && a.y === b.y;
+/**
+ * Hill-climbs from random mazes toward the requested difficulty: propose one
+ * small edit, keep it if the solver says the level moved closer to the target.
+ * Plain rejection sampling almost never finds the harder levels.
+ * Deterministic for a given request.
+ */
+export function generateLevel(request: LevelRequest, maxRestarts = 60): GeneratedLevel | null {
+  const rng = mulberry32(request.seed);
+  for (let restart = 0; restart < maxRestarts; restart++) {
+    const found = climb(rng, request);
+    if (found) return found;
+  }
+  return null;
 }
 
-/** Minimal scratch GameState so we can reuse core's canStep for BFS placement. */
-function scratchState(
-  size: number,
-  vWalls: boolean[][],
-  hWalls: boolean[][],
-  exit: GameState['exit'],
-): GameState {
-  return {
-    size,
-    vWalls,
-    hWalls,
-    exit,
-    player: { x: 0, y: 0 },
-    monsters: [],
-    traps: [],
-    key: null,
-    gate: null,
-    hasKey: false,
-    status: 'playing',
-    turn: 0,
+function climb(rng: Rng, request: LevelRequest): GeneratedLevel | null {
+  let current = randomBlueprint(rng, request);
+  let score = evaluate(current, request);
+  for (let tries = 0; !score.analysis && tries < 400; tries++) {
+    current = randomBlueprint(rng, request);
+    score = evaluate(current, request);
+  }
+
+  for (let i = 0; i < CLIMB_STEPS && score.analysis; i++) {
+    if (score.gap === 0) {
+      const def = toLevelDef(current);
+      if (everythingMatters(def, score.analysis)) return { def, analysis: score.analysis };
+    }
+    const next = mutate(rng, current);
+    const nextScore = evaluate(next, request);
+    if (nextScore.gap <= score.gap) {
+      current = next;
+      score = nextScore;
+    }
+  }
+  return null;
+}
+
+/** `gap` is 0 when every requirement is met, and grows the further off the level is. */
+function evaluate(bp: Blueprint, request: LevelRequest): { gap: number; analysis: Analysis | null } {
+  const failed = { gap: Infinity, analysis: null };
+  let state: GameState;
+  try {
+    state = loadLevel(toLevelDef(bp));
+  } catch (e) {
+    if (e instanceof LevelValidationError) return failed;
+    throw e;
+  }
+  if (!fullyConnected(state)) return failed;
+  const analysis = analyze(state, MAX_STATES);
+  if (!analysis) return failed;
+
+  const [min, max] = request.difficulty;
+  const { difficulty } = analysis;
+  let gap = difficulty < min ? min - difficulty : difficulty >= max ? difficulty - max + 1 : 0;
+  if (request.collision && !analysis.collides) gap += 12;
+  if (request.vault && solve({ ...state, key: null }).solvable) gap += 12;
+  gap += 2 * Math.max(0, min * 0.4 - analysis.minMoves);
+  gap += 4 * Math.max(0, idleMoves(analysis.solution) - analysis.minMoves * 0.3);
+  return { gap, analysis };
+}
+
+/** Moves that only pass time: waiting, or stepping straight back. Too many make a dull solution. */
+export function idleMoves(solution: readonly Action[]): number {
+  return solution.filter((a, i) => {
+    const prev = solution[i - 1];
+    return a === 'WAIT' || (prev !== undefined && prev !== 'WAIT' && OPPOSITE[prev] === a);
+  }).length;
+}
+
+/** Rejects decoration: taking away any one monster or trap must change the puzzle. */
+function everythingMatters(def: LevelDef, full: Analysis): boolean {
+  const changes = (without: LevelDef) => {
+    const a = analyze(loadLevel(without), MAX_STATES);
+    return !a || a.minMoves !== full.minMoves || a.fatalChoices !== full.fatalChoices;
   };
+  const drop = <T>(items: T[], i: number) => items.filter((_, k) => k !== i);
+  return (
+    def.monsters.every((_, i) => changes({ ...def, monsters: drop(def.monsters, i) })) &&
+    def.traps.every((_, i) => changes({ ...def, traps: drop(def.traps, i) }))
+  );
 }
 
-function bfsDistances(state: GameState, from: Cell): number[][] {
-  const { size } = state;
-  const dist: number[][] = Array.from({ length: size }, () => Array(size).fill(-1));
-  dist[from.y]![from.x] = 0;
-  const queue: Cell[] = [from];
-  let head = 0;
-
-  while (head < queue.length) {
-    const cur = queue[head++]!;
+function fullyConnected(state: GameState): boolean {
+  const seen = new Set([0]);
+  const queue: Cell[] = [{ x: 0, y: 0 }];
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head]!;
     for (const dir of DIRS) {
-      if (!canStep(state, cur, dir)) continue;
       const next = stepCell(cur, dir);
-      if (!inBounds(size, next) || dist[next.y]![next.x] !== -1) continue;
-      dist[next.y]![next.x] = dist[cur.y]![cur.x]! + 1;
+      const id = next.y * state.size + next.x;
+      if (!inBounds(state.size, next) || seen.has(id)) continue;
+      if (hasWall(state, cur, dir) && !isGateEdge(state.gate, cur, dir)) continue;
+      seen.add(id);
       queue.push(next);
     }
   }
-  return dist;
+  return seen.size === state.size * state.size;
 }
 
-function randomBorderExit(rng: Rng, size: number): { cell: Cell; dir: Dir } {
-  const side = randElement(rng, ['top', 'bottom', 'left', 'right'] as const);
-  const pos = randInt(rng, 0, size);
-  switch (side) {
-    case 'top':
-      return { cell: { x: pos, y: 0 }, dir: 'UP' };
-    case 'bottom':
-      return { cell: { x: pos, y: size - 1 }, dir: 'DOWN' };
-    case 'left':
-      return { cell: { x: 0, y: pos }, dir: 'LEFT' };
-    case 'right':
-      return { cell: { x: size - 1, y: pos }, dir: 'RIGHT' };
+function randomCell(rng: Rng, size: number): Cell {
+  return { x: randInt(rng, 0, size), y: randInt(rng, 0, size) };
+}
+
+function randomExit(rng: Rng, size: number): { cell: Cell; dir: Dir } {
+  const at = randInt(rng, 0, size);
+  const dir = randElement(rng, DIRS);
+  switch (dir) {
+    case 'UP':
+      return { cell: { x: at, y: 0 }, dir };
+    case 'DOWN':
+      return { cell: { x: at, y: size - 1 }, dir };
+    case 'LEFT':
+      return { cell: { x: 0, y: at }, dir };
+    case 'RIGHT':
+      return { cell: { x: size - 1, y: at }, dir };
   }
 }
 
-function pickPlayerFarFromExit(rng: Rng, state: GameState, exitCell: Cell): Cell {
-  const dist = bfsDistances(state, exitCell);
-  const size = state.size;
-  const candidates: { cell: Cell; d: number }[] = [];
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (dist[y]![x]! >= 0) candidates.push({ cell: { x, y }, d: dist[y]![x]! });
-    }
-  }
-  const maxDist = Math.max(...candidates.map((c) => c.d));
-  const threshold = Math.max(1, Math.floor(maxDist * 0.6));
-  const far = candidates.filter((c) => c.d >= threshold);
-  return randElement(rng, far).cell;
-}
-
-function pickCellsExcluding(rng: Rng, size: number, count: number, taken: Cell[]): Cell[] {
-  const all: Cell[] = [];
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (!taken.some((t) => sameCell(t, { x, y }))) all.push({ x, y });
-    }
-  }
-  return shuffled(rng, all).slice(0, count);
-}
-
-function hasWaitOrReversal(solution: Action[]): boolean {
-  if (solution.includes('WAIT')) return true;
-  const opposite: Partial<Record<Dir, Dir>> = { UP: 'DOWN', DOWN: 'UP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
-  for (let i = 0; i < solution.length - 1; i++) {
-    const a = solution[i]!;
-    const b = solution[i + 1]!;
-    if (a !== 'WAIT' && b !== 'WAIT' && opposite[a as Dir] === b) return true;
-  }
-  return false;
-}
-
-function buildCandidate(rng: Rng, difficulty: Difficulty, size: number, id: string): LevelDef {
-  const band = BANDS[difficulty];
-  const { vWalls, hWalls } = carveMaze(rng, size);
-  const exit = randomBorderExit(rng, size);
-  const wallState = scratchState(size, vWalls, hWalls, exit);
-
-  const player = pickPlayerFarFromExit(rng, wallState, exit.cell);
-  const taken = [player, exit.cell];
-
-  const monsterCells = pickCellsExcluding(rng, size, band.monsterCount, taken);
-  const monsters = monsterCells.map((pos) => ({
-    kind: randElement(rng, band.monsterKinds),
-    pos: [pos.x, pos.y] as [number, number],
-  }));
-  taken.push(...monsterCells);
-
-  const trapCells = pickCellsExcluding(rng, size, band.trapCount, taken);
-  taken.push(...trapCells);
-
-  let key: [number, number] | null = null;
-  let gate: { cell: [number, number]; dir: Dir } | null = null;
-  if (band.keyGate) {
-    const [keyCell] = pickCellsExcluding(rng, size, 1, taken);
-    const candidates = openInteriorEdges(size, vWalls, hWalls);
-    if (keyCell && candidates.length > 0) {
-      key = [keyCell.x, keyCell.y];
-      taken.push(keyCell);
-      const chosen = randElement(rng, candidates);
-      gate = { cell: [chosen.cell.x, chosen.cell.y], dir: chosen.dir };
-    }
-  }
-
+function randomBlueprint(rng: Rng, { size, monsters, traps, vault }: LevelRequest): Blueprint {
+  const walls = carveMaze(rng, size, 0.18 + rng() * 0.12);
+  const exit = randomExit(rng, size);
+  const taken: Cell[] = [exit.cell];
+  const place = (): Cell => {
+    let cell = randomCell(rng, size);
+    while (taken.some((t) => sameCell(t, cell))) cell = randomCell(rng, size);
+    taken.push(cell);
+    return cell;
+  };
+  const gate = vault ? sealVault(rng, walls, size, exit.cell, randInt(rng, 2, size + 3)) : null;
   return {
-    id,
-    name: id,
     size,
-    walls: wallsToSparse(size, vWalls, hWalls),
-    exit: { cell: [exit.cell.x, exit.cell.y], dir: exit.dir },
-    player: [player.x, player.y],
-    monsters,
-    traps: trapCells.map((c) => [c.x, c.y] as [number, number]),
-    key,
+    walls,
+    exit,
+    player: place(),
+    monsters: monsters.map((kind) => ({ kind, pos: place() })),
+    traps: Array.from({ length: traps }, place),
+    key: gate ? place() : null,
     gate,
   };
 }
 
-/**
- * loadLevel() rebuilds interior walls from sparse lists (authoring-friendly)
- * starting from an all-open interior — border edges are always walled by
- * default regardless of the list, so only interior `true` edges need to be
- * recorded here. This is what makes the returned LevelDef self-contained:
- * anyone loading it via the normal loadLevel() path gets the exact maze
- * that was actually solved during generation.
- */
-function wallsToSparse(size: number, vWalls: boolean[][], hWalls: boolean[][]): LevelDef['walls'] {
-  const vertical: [number, number][] = [];
-  for (let y = 0; y < size; y++) {
-    for (let x = 1; x < size; x++) {
-      if (vWalls[y]![x]) vertical.push([x, y]);
-    }
+function mutate(rng: Rng, bp: Blueprint): Blueprint {
+  const next = structuredClone(bp);
+  const edges = interiorEdges(bp.size);
+  const walled = edges.filter((e) => hasWall(bp.walls, e.cell, e.dir));
+  const open = edges.filter(
+    (e) => !hasWall(bp.walls, e.cell, e.dir) && !isGateEdge(bp.gate, e.cell, e.dir),
+  );
+  const flip = (from: typeof edges, value: boolean) => {
+    if (from.length === 0) return;
+    const e = randElement(rng, from);
+    setWall(next.walls, e.cell, e.dir, value);
+  };
+
+  const roll = rng();
+  if (roll < 0.35) {
+    flip(walled, false);
+    flip(open, true);
+  } else if (roll < 0.45) {
+    if (walled.length > edges.length * DENSITY[0]) flip(walled, false);
+  } else if (roll < 0.55) {
+    if (walled.length < edges.length * DENSITY[1]) flip(open, true);
+  } else if (roll < 0.65) {
+    next.player = randomCell(rng, bp.size);
+  } else if (roll < 0.7 && !bp.gate) {
+    next.exit = randomExit(rng, bp.size);
+  } else {
+    const movable: Cell[] = [...next.monsters.map((m) => m.pos), ...next.traps];
+    if (next.key) movable.push(next.key);
+    if (movable.length > 0) Object.assign(randElement(rng, movable), randomCell(rng, bp.size));
   }
-  const horizontal: [number, number][] = [];
-  for (let y = 1; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (hWalls[y]![x]) horizontal.push([x, y]);
-    }
-  }
-  return { vertical, horizontal };
+  return next;
 }
 
-export function generateLevel(
-  seed: number,
-  difficulty: Difficulty,
-  size = 6,
-  maxAttempts = 800,
-  minMovesOverride?: [number, number],
-): GeneratedLevel {
-  const [lo, hi] = minMovesOverride ?? BANDS[difficulty].minMoves;
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const attemptSeed = seed + attempt * 104729;
-    const rng = mulberry32(attemptSeed);
-    const def = buildCandidate(rng, difficulty, size, `gen-${seed}-${attempt}`);
-
-    let state: GameState;
-    try {
-      state = loadLevel(def);
-    } catch {
-      continue; // invalid placement (overlap etc.) - retry
-    }
-
-    const result: SolveResult = solve(state);
-    if (!result.solvable) continue;
-    if (result.minMoves < lo || result.minMoves > hi) continue;
-    if (!hasWaitOrReversal(result.solution)) continue;
-
-    return {
-      level: { ...def, parMoves: result.minMoves },
-      seed: attemptSeed,
-      minMoves: result.minMoves,
-    };
+/** Interior walls are stored sparsely, which keeps a LevelDef self-contained. */
+function toLevelDef(bp: Blueprint): LevelDef {
+  const pair = (c: Cell): [number, number] => [c.x, c.y];
+  const vertical: [number, number][] = [];
+  const horizontal: [number, number][] = [];
+  for (const { cell, dir } of interiorEdges(bp.size)) {
+    if (!hasWall(bp.walls, cell, dir)) continue;
+    if (dir === 'RIGHT') vertical.push([cell.x + 1, cell.y]);
+    else horizontal.push([cell.x, cell.y + 1]);
   }
-
-  throw new Error(
-    `Could not generate a solvable ${difficulty} level for seed ${seed} in ${maxAttempts} attempts`,
-  );
+  return {
+    id: 'generated',
+    size: bp.size,
+    walls: { vertical, horizontal },
+    exit: { cell: pair(bp.exit.cell), dir: bp.exit.dir },
+    player: pair(bp.player),
+    monsters: bp.monsters.map(({ kind, pos }) => ({ kind, pos: pair(pos) })),
+    traps: bp.traps.map(pair),
+    key: bp.key && pair(bp.key),
+    gate: bp.gate && { cell: pair(bp.gate.cell), dir: bp.gate.dir },
+  };
 }

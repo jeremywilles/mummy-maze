@@ -10,7 +10,8 @@
     "play": "tsx src/cli/play.ts",
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:levels": "tsx scripts/build-levels.ts"
   },
   "devDependencies": {
     "typescript": "^5.6.0",
