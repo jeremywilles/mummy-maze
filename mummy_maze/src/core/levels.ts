@@ -1,129 +1,98 @@
-import { Cell, Dir, GameState, Monster, MonsterKind } from './types.js';
-import { createBorderedWalls, inBounds } from './walls.js';
+import { inBounds } from './grid.js';
+import type { Cell, Dir, Edge, GameState, MonsterKind } from './types.js';
+import { createWalls, isBorderEdge } from './walls.js';
 
+type Pair = [number, number];
+
+/** Serializable level format. Walls are sparse interior lists; the border is implied. */
 export type LevelDef = {
   id: string;
-  name: string;
   size: number;
   walls: {
-    vertical: [number, number][];
-    horizontal: [number, number][];
+    /** [x, y]: wall on the left edge of (x, y). */
+    vertical: Pair[];
+    /** [x, y]: wall on the top edge of (x, y). */
+    horizontal: Pair[];
   };
-  exit: { cell: [number, number]; dir: Dir };
-  player: [number, number];
-  monsters: { kind: MonsterKind; pos: [number, number] }[];
-  traps: [number, number][];
-  key?: [number, number] | null;
-  gate?: { cell: [number, number]; dir: Dir } | null;
+  exit: { cell: Pair; dir: Dir };
+  player: Pair;
+  monsters: { kind: MonsterKind; pos: Pair }[];
+  traps: Pair[];
+  key?: Pair | null;
+  gate?: { cell: Pair; dir: Dir } | null;
+  /** Fewest moves that solve the level. */
   parMoves?: number;
 };
 
-function toCell([x, y]: [number, number]): Cell {
-  return { x, y };
-}
-
 export class LevelValidationError extends Error {}
 
+const toCell = ([x, y]: Pair): Cell => ({ x, y });
+const toEdge = ({ cell, dir }: { cell: Pair; dir: Dir }): Edge => ({ cell: toCell(cell), dir });
+
+/** Builds the starting state, throwing LevelValidationError on a malformed level. */
 export function loadLevel(def: LevelDef): GameState {
   const { size } = def;
-  const { vWalls, hWalls } = createBorderedWalls(size);
+  const { vWalls, hWalls } = createWalls(size);
 
   for (const [x, y] of def.walls.vertical) {
-    const row = vWalls[y];
-    if (!row || x < 0 || x > size) {
-      throw new LevelValidationError(`vertical wall [${x},${y}] out of bounds`);
-    }
-    row[x] = true;
+    assert(vWalls[y]?.[x] !== undefined, `vertical wall [${x},${y}] out of bounds`);
+    vWalls[y]![x] = true;
   }
   for (const [x, y] of def.walls.horizontal) {
-    const row = hWalls[y];
-    if (!row || x < 0 || x >= size) {
-      throw new LevelValidationError(`horizontal wall [${x},${y}] out of bounds`);
-    }
-    row[x] = true;
+    assert(hWalls[y]?.[x] !== undefined, `horizontal wall [${x},${y}] out of bounds`);
+    hWalls[y]![x] = true;
   }
-
-  const player = toCell(def.player);
-  const exit = { cell: toCell(def.exit.cell), dir: def.exit.dir };
-  const traps = def.traps.map(toCell);
-  const key = def.key ? toCell(def.key) : null;
-  const gate = def.gate ? { cell: toCell(def.gate.cell), dir: def.gate.dir } : null;
-  const monsters: Monster[] = def.monsters.map((m, i) => ({
-    id: `${m.kind}-${i}`,
-    kind: m.kind,
-    pos: toCell(m.pos),
-    alive: true,
-  }));
 
   const state: GameState = {
     size,
     vWalls,
     hWalls,
-    exit,
-    player,
-    monsters,
-    traps,
-    key,
-    gate,
+    exit: toEdge(def.exit),
+    player: toCell(def.player),
+    monsters: def.monsters.map(({ kind, pos }, i) => ({
+      id: `${kind}-${i}`,
+      kind,
+      pos: toCell(pos),
+      alive: true,
+    })),
+    traps: def.traps.map(toCell),
+    key: def.key ? toCell(def.key) : null,
+    gate: def.gate ? toEdge(def.gate) : null,
     hasKey: false,
     status: 'playing',
     turn: 0,
   };
-
-  validate(state, def);
+  validate(state);
   return state;
 }
 
-function validate(state: GameState, def: LevelDef): void {
-  const { size } = state;
+function validate(state: GameState): void {
+  const { size, exit, gate, key } = state;
 
-  const entities: { label: string; cell: Cell }[] = [
-    { label: 'player', cell: state.player },
-    ...state.monsters.map((m) => ({ label: m.id, cell: m.pos })),
+  const entities: [string, Cell][] = [
+    ['player', state.player],
+    ...state.monsters.map((m): [string, Cell] => [m.id, m.pos]),
+    ...state.traps.map((t, i): [string, Cell] => [`trap-${i}`, t]),
+    ...(key ? [['key', key] as [string, Cell]] : []),
   ];
-
-  for (const e of entities) {
-    if (!inBounds(size, e.cell)) {
-      throw new LevelValidationError(`${e.label} is out of bounds: ${JSON.stringify(e.cell)}`);
-    }
+  const occupied = new Map<string, string>();
+  for (const [label, cell] of entities) {
+    const at = `${cell.x},${cell.y}`;
+    assert(inBounds(size, cell), `${label} is out of bounds at ${at}`);
+    assert(!occupied.has(at), `${label} overlaps ${occupied.get(at)} at ${at}`);
+    occupied.set(at, label);
   }
 
-  const seen = new Map<string, string>();
-  for (const e of entities) {
-    const key = `${e.cell.x},${e.cell.y}`;
-    const clash = seen.get(key);
-    if (clash) {
-      throw new LevelValidationError(`${e.label} overlaps ${clash} at ${key}`);
-    }
-    seen.set(key, e.label);
-  }
-
-  if (!isBorderEdge(size, state.exit.cell, state.exit.dir)) {
-    throw new LevelValidationError('exit must be on a border edge');
-  }
-
-  if (state.gate) {
-    if (isBorderEdge(size, state.gate.cell, state.gate.dir)) {
-      throw new LevelValidationError('gate must be on an interior edge');
-    }
-  }
-
-  const hasKey = state.key !== null;
-  const hasGate = state.gate !== null;
-  if (hasKey !== hasGate) {
-    throw new LevelValidationError('key must be present iff gate is present');
+  assert(isBorderEdge(size, exit), 'exit must be on a border edge');
+  assert((key === null) === (gate === null), 'key must be present iff gate is present');
+  if (gate) {
+    assert(
+      inBounds(size, gate.cell) && !isBorderEdge(size, gate),
+      'gate must be on an interior edge',
+    );
   }
 }
 
-function isBorderEdge(size: number, cell: Cell, dir: Dir): boolean {
-  switch (dir) {
-    case 'UP':
-      return cell.y === 0;
-    case 'DOWN':
-      return cell.y === size - 1;
-    case 'LEFT':
-      return cell.x === 0;
-    case 'RIGHT':
-      return cell.x === size - 1;
-  }
+function assert(condition: boolean, message: string): asserts condition {
+  if (!condition) throw new LevelValidationError(message);
 }

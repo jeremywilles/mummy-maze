@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { loadLevel, LevelDef } from './levels.js';
+import { room } from '../testing/fixtures.js';
+import { loadLevel, type LevelDef } from './levels.js';
 import { nextMonsterPos } from './monsters.js';
-import { step } from './step.js';
+import { step, stepWithEvents } from './step.js';
 import { Monster, MonsterKind } from './types.js';
 
 const baseLevel: Omit<LevelDef, 'monsters'> = {
   id: 'test',
-  name: 'test',
   size: 6,
   walls: { vertical: [], horizontal: [] },
   exit: { cell: [5, 0], dir: 'RIGHT' },
@@ -117,5 +117,52 @@ describe('monster collisions', () => {
     const next = step(state, 'WAIT');
     expect(next.monsters[0]!.alive).toBe(true);
     expect(next.status).toBe('playing');
+  });
+});
+
+describe('two mummies', () => {
+  it('destroy each other when one runs into the other, and report where', () => {
+    // The red mummy is stuck above a wall, so the white one runs into it.
+    const state = loadLevel(
+      room({
+        player: [3, 5],
+        monsters: [
+          { kind: 'redMummy', pos: [3, 2] },
+          { kind: 'whiteMummy', pos: [1, 2] },
+        ],
+        walls: { vertical: [], horizontal: [[3, 3]] },
+      }),
+    );
+    const { state: next, events } = stepWithEvents(state, 'WAIT');
+    expect(next.monsters.map((m) => m.alive)).toEqual([false, false]);
+    expect(events.at(-1)).toEqual({
+      type: 'monstersCollided',
+      ids: ['whiteMummy-1', 'redMummy-0'],
+      at: { x: 3, y: 2 },
+    });
+  });
+
+  it('leave a third monster alive and still hunting', () => {
+    const state = loadLevel(
+      room({
+        player: [3, 5],
+        monsters: [
+          { kind: 'redMummy', pos: [3, 2] },
+          { kind: 'whiteMummy', pos: [1, 2] },
+          { kind: 'whiteScorpion', pos: [0, 5] },
+        ],
+        walls: { vertical: [], horizontal: [[3, 3]] },
+      }),
+    );
+    const next = step(state, 'WAIT');
+    expect(next.monsters.map((m) => m.alive)).toEqual([false, false, true]);
+    expect(next.monsters[2]!.pos).toEqual({ x: 1, y: 5 });
+  });
+
+  it('white and red take opposite routes to the same player', () => {
+    const from = (kind: MonsterKind) =>
+      step(loadLevel(room({ player: [3, 3], monsters: [{ kind, pos: [0, 0] }] })), 'WAIT').monsters[0]!.pos;
+    expect(from('whiteMummy')).toEqual({ x: 2, y: 0 });
+    expect(from('redMummy')).toEqual({ x: 0, y: 2 });
   });
 });

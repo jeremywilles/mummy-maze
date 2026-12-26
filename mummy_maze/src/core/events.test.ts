@@ -6,7 +6,6 @@ describe('stepWithEvents', () => {
   it('emits playerMoved then monsterMoved in order', () => {
     const state = loadLevel({
       id: 't',
-      name: 't',
       size: 6,
       walls: { vertical: [], horizontal: [] },
       exit: { cell: [5, 0], dir: 'RIGHT' },
@@ -22,7 +21,6 @@ describe('stepWithEvents', () => {
   it('emits caught after the catching step and abandons the mummy\'s second step', () => {
     const state = loadLevel({
       id: 't',
-      name: 't',
       size: 6,
       walls: { vertical: [], horizontal: [] },
       exit: { cell: [5, 0], dir: 'RIGHT' },
@@ -33,14 +31,13 @@ describe('stepWithEvents', () => {
     const { events } = stepWithEvents(state, 'WAIT');
     expect(events).toEqual([
       { type: 'monsterMoved', id: 'whiteMummy-0', from: { x: 0, y: 0 }, to: { x: 1, y: 0 } },
-      { type: 'caught' },
+      { type: 'caught', at: { x: 1, y: 0 } },
     ]);
   });
 
   it('emits keyTaken and won for those transitions', () => {
     const keyState = loadLevel({
       id: 't',
-      name: 't',
       size: 4,
       walls: { vertical: [], horizontal: [] },
       exit: { cell: [3, 0], dir: 'RIGHT' },
@@ -58,7 +55,6 @@ describe('stepWithEvents', () => {
 
     const winState = loadLevel({
       id: 't2',
-      name: 't2',
       size: 4,
       walls: { vertical: [], horizontal: [] },
       exit: { cell: [3, 0], dir: 'RIGHT' },

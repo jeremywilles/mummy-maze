@@ -4,7 +4,6 @@ import { canStep } from './walls.js';
 
 const baseLevel = {
   id: 'test',
-  name: 'test',
   size: 4,
   walls: { vertical: [] as [number, number][], horizontal: [] as [number, number][] },
   exit: { cell: [3, 0] as [number, number], dir: 'RIGHT' as const },
@@ -66,5 +65,13 @@ describe('level validation', () => {
 
   it('rejects a key without a gate', () => {
     expect(() => loadLevel({ ...baseLevel, key: [1, 1] })).toThrow();
+  });
+
+  it('rejects a trap or key that is off the board or on another entity', () => {
+    expect(() => loadLevel({ ...baseLevel, traps: [[4, 0]] })).toThrow();
+    expect(() => loadLevel({ ...baseLevel, traps: [[0, 0]] })).toThrow();
+    expect(() =>
+      loadLevel({ ...baseLevel, traps: [[1, 1]], key: [1, 1], gate: { cell: [2, 2], dir: 'RIGHT' } }),
+    ).toThrow();
   });
 });

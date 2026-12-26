@@ -4,51 +4,40 @@ export type Action = Dir | 'WAIT';
 
 export type Cell = { x: number; y: number };
 
+/** One side of a cell. The same physical edge can be named from either cell it separates. */
+export type Edge = { cell: Cell; dir: Dir };
+
 export type MonsterKind = 'whiteMummy' | 'redMummy' | 'whiteScorpion' | 'redScorpion';
 
 export type Monster = { id: string; kind: MonsterKind; pos: Cell; alive: boolean };
-
-export type MonsterCollisionMode = 'annihilate' | 'blockingRubble' | 'passThrough';
 
 export type LossReason = 'caught' | 'trap';
 
 export type GameState = {
   size: number;
-  // vWalls[y][x] === true -> wall on the LEFT edge of cell (x, y). x ranges 0..N.
+  /** vWalls[y][x]: wall on the LEFT edge of cell (x, y). x ranges 0..size. */
   vWalls: boolean[][];
-  // hWalls[y][x] === true -> wall on the TOP edge of cell (x, y). y ranges 0..N.
+  /** hWalls[y][x]: wall on the TOP edge of cell (x, y). y ranges 0..size. */
   hWalls: boolean[][];
-  exit: { cell: Cell; dir: Dir };
+  exit: Edge;
   player: Cell;
+  /** Array order is turn order. */
   monsters: Monster[];
   traps: Cell[];
   key: Cell | null;
-  gate: { cell: Cell; dir: Dir } | null;
+  gate: Edge | null;
   hasKey: boolean;
   status: 'playing' | 'won' | 'lost';
   lossReason?: LossReason;
   turn: number;
 };
 
-/**
- * Discrete, animatable events emitted during a turn's resolution. Optional
- * and purely additive — `step()` stays pure and fast for the solver; the
- * renderer opts in by passing a sink array.
- */
+/** What happened during a turn, in order, for the renderer to play back. */
 export type GameEvent =
   | { type: 'playerMoved'; from: Cell; to: Cell }
   | { type: 'monsterMoved'; id: string; from: Cell; to: Cell }
   | { type: 'monstersCollided'; ids: [string, string]; at: Cell }
   | { type: 'keyTaken'; at: Cell }
   | { type: 'trapped'; at: Cell }
-  | { type: 'caught' }
+  | { type: 'caught'; at: Cell }
   | { type: 'won' };
-
-export const DIRS: Dir[] = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
-
-export const DELTA: Record<Dir, { dx: number; dy: number }> = {
-  UP: { dx: 0, dy: -1 },
-  DOWN: { dx: 0, dy: 1 },
-  LEFT: { dx: -1, dy: 0 },
-  RIGHT: { dx: 1, dy: 0 },
-};

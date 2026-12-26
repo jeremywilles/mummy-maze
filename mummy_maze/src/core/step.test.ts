@@ -9,7 +9,6 @@ function freeze(state: GameState): GameState {
 
 const baseLevel = {
   id: 'test',
-  name: 'test',
   size: 4,
   walls: { vertical: [] as [number, number][], horizontal: [] as [number, number][] },
   exit: { cell: [3, 0] as [number, number], dir: 'RIGHT' as const },
